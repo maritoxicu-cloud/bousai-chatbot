@@ -57,7 +57,6 @@ SUPABASE_URL=https://xaqhiexouefcwphjeaao.supabase.co
 SUPABASE_KEY=your-new-supabase-key
 DEBUG_MODE=false
 ALLOWED_ORIGINS=https://bousai-chatbot.vercel.app,http://localhost:3000
-API_KEY=your-secure-api-key
 ```
 
 ### 3. Frontend のセットアップ
@@ -102,7 +101,6 @@ SUPABASE_KEY=your-service-role-key
 ```env
 DEBUG_MODE=false                                                    # 本番環境では必ず false
 ALLOWED_ORIGINS=https://bousai-chatbot.vercel.app,http://localhost:3000
-API_KEY=bousai-api-key-prod-2024
 ```
 
 ### Frontend
@@ -110,7 +108,6 @@ API_KEY=bousai-api-key-prod-2024
 Frontend は環境変数をハードコードで保持しています（`.env` ファイル不要）:
 ```javascript
 const API_BASE_URL = 'https://bousai-chatbot-production.up.railway.app';
-const API_KEY = 'bousai-api-key-prod-2024';
 ```
 
 デモ環境では http://localhost:8001 を使用:
@@ -175,7 +172,6 @@ railway up
      SUPABASE_KEY=your-key
      DEBUG_MODE=false
      ALLOWED_ORIGINS=https://bousai-chatbot.vercel.app
-     API_KEY=your-api-key
      ```
 
 ---
@@ -186,7 +182,6 @@ railway up
 
 - [ ] `.env` が `.gitignore` に含まれている
 - [ ] DEBUG_MODE が false に設定されている
-- [ ] API キーが強固な文字列である
 - [ ] Supabase キーが正しくローテーションされている
 - [ ] CORS 設定が適切である
 
@@ -195,7 +190,6 @@ railway up
 ```env
 DEBUG_MODE=false
 ALLOWED_ORIGINS=https://bousai-chatbot.vercel.app
-API_KEY=strongly-random-api-key-here
 ```
 
 ---
@@ -209,12 +203,10 @@ API_KEY=strongly-random-api-key-here
 curl http://localhost:8001/health
 
 # クイズ取得（認証なし - テスト用）
-curl -X GET "http://localhost:8001/api/quizzes?category=地震" \
-  -H "Authorization: Bearer bousai-api-key-prod-2024"
+curl -X GET "http://localhost:8001/api/quizzes?category=地震"
 
 # 避難所検索
 curl -X POST "http://localhost:8001/api/shelters/nearby" \
-  -H "Authorization: Bearer bousai-api-key-prod-2024" \
   -H "Content-Type: application/json" \
   -d '{"latitude": 35.6762, "longitude": 139.6503}'
 ```

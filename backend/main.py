@@ -37,9 +37,6 @@ ALLOWED_ORIGINS = os.getenv(
 # デバッグモード（本番環境では False）
 DEBUG_MODE = os.getenv("DEBUG_MODE", "false").lower() == "true"
 
-# API キー（認証用）
-API_KEY = os.getenv("API_KEY", "bousai-api-key-prod-2024")
-
 # 環境変数が設定されていない場合はエラー
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise ValueError("SUPABASE_URL and SUPABASE_KEY environment variables must be set")
