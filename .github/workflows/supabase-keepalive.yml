@@ -1,0 +1,33 @@
+name: Supabase Keep-Alive
+
+# Supabase 無料プランは7日間アクセスがないと一時停止するため、
+# 3日に1回バックエンドの DB 接続付きヘルスチェックを叩いて停止を防ぐ。
+on:
+  schedule:
+    # 毎月1・4・7…日の 03:00 UTC（日本時間 12:00）
+    - cron: "0 3 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call DB health check endpoint
+        env:
+          # URL は Secrets から読み込む（コードには書かない）
+          HEALTH_CHECK_URL: ${{ secrets.HEALTH_CHECK_URL }}
+        run: |
+          if [ -z "$HEALTH_CHECK_URL" ]; then
+            echo "HEALTH_CHECK_URL secret is not set" >&2
+            exit 1
+          fi
+          # 失敗時はジョブを失敗させる（--fail）。Railway の起動待ちを考慮してリトライする
+          curl --fail --silent --show-error \
+            --max-time 60 \
+            --retry 3 --retry-delay 10 \
+            -o /dev/null -w "HTTP %{http_code}\n" \
+            "$HEALTH_CHECK_URL"

@@ -167,6 +167,21 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 async def health():
     return {"status": "ok"}
 
+# DB 接続を含むヘルスチェック（Supabase の自動一時停止を防ぐため定期アクセスに使う）
+@app.get("/health/db")
+async def health_db():
+    try:
+        # 1件だけ読み取る（データは応答に含めない）
+        supabase.table("knowledge").select("*").limit(1).execute()
+        return {"status": "ok", "db": "ok"}
+    except Exception as e:
+        # 原因調査用にサーバーログへ出す（応答には詳細を出さない）
+        logger.error(f"[DB Health] Supabase query failed: {type(e).__name__}: {e}")
+        return JSONResponse(
+            status_code=503,
+            content={"status": "error", "db": "unavailable"}
+        )
+
 # 防災知識取得
 @app.get("/api/knowledge")
 async def get_knowledge(category: str = Query(None, max_length=100)):
