@@ -101,7 +101,10 @@ SUPABASE_KEY=your-service-role-key
 ```env
 DEBUG_MODE=false                                                    # 本番環境では必ず false
 ALLOWED_ORIGINS=https://bousai-chatbot.vercel.app,http://localhost:3000
+IPGEO_API_KEY=your-ipgeolocation-api-key                            # 未設定なら位置情報（国・地域・市区町村）は空欄で保存される
 ```
+
+`IPGEO_API_KEY` は [ipgeolocation.io](https://ipgeolocation.io) の API キーです（無料枠は1日1,000回）。値はリポジトリに書かず、Railway の Variables にだけ設定してください。
 
 ### Frontend
 
@@ -172,6 +175,7 @@ railway up
      SUPABASE_KEY=your-key
      DEBUG_MODE=false
      ALLOWED_ORIGINS=https://bousai-chatbot.vercel.app
+     IPGEO_API_KEY=your-ipgeolocation-api-key
      ```
 
 ---

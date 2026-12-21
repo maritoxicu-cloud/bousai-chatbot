@@ -16,6 +16,8 @@ from math import radians, cos, sin, asin, sqrt
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 import asyncio
+import ipaddress
+import time
 import aiohttp
 
 logging.basicConfig(level=logging.INFO)
@@ -27,6 +29,16 @@ load_dotenv()
 # FINAL REBUILD: 2026-08-04 - Ensure Vercel deploys latest frontend code
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY")
+
+# 位置情報（IP → 国/地域/市区町村）の取得設定
+# 値は環境変数 IPGEO_API_KEY から読む。未設定なら位置情報は空欄で保存する
+IPGEO_API_KEY = os.getenv("IPGEO_API_KEY", "")
+IPGEO_URL = "https://api.ipgeolocation.io/v3/ipgeo"
+IPGEO_FIELDS = "location.country_name,location.state_prov,location.city"
+IPGEO_TIMEOUT_SEC = 5
+GEO_CACHE_TTL_SEC = 24 * 60 * 60   # 同じIPの結果は24時間キャッシュ
+GEO_CACHE_MAX_ENTRIES = 1000        # キャッシュ件数の上限
+_geo_cache = {}  # ip -> (有効期限の time.time(), (country, region, city))
 
 # CORS 許可ドメイン（環境変数から読み込み、デフォルトは本番ドメイン）
 ALLOWED_ORIGINS = os.getenv(
@@ -464,52 +476,106 @@ async def get_nearby_shelters(request: NearbySheltersRequest):
             logger.error(f"Exception: {str(e)}")
             raise HTTPException(status_code=500, detail="エラーが発生しました")
 
+def is_geo_lookup_target(ip: str) -> bool:
+    """位置情報を問い合わせてよい IP か（プライベート・不正値・unknown は対象外）"""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return not (
+        addr.is_private or addr.is_loopback or addr.is_link_local
+        or addr.is_multicast or addr.is_reserved or addr.is_unspecified
+    )
+
+def mask_ip(ip: str) -> str:
+    """保存用に IP の末尾を伏せる。IPv4: 最後のオクテットを0。IPv6: 先頭3ブロックだけ残す。判定できなければ unknown"""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return "unknown"
+    if addr.version == 4:
+        parts = str(addr).split(".")
+        parts[-1] = "0"
+        return ".".join(parts)
+    return ":".join(addr.exploded.split(":")[:3]) + "::"
+
+def _geo_cache_put(ip: str, value: tuple) -> None:
+    """キャッシュに保存。件数上限を超えるときは期限切れを消し、それでも多ければ古いものから消す"""
+    now = time.time()
+    if len(_geo_cache) >= GEO_CACHE_MAX_ENTRIES:
+        for key in [k for k, (expires, _) in _geo_cache.items() if expires <= now]:
+            del _geo_cache[key]
+        while len(_geo_cache) >= GEO_CACHE_MAX_ENTRIES:
+            del _geo_cache[next(iter(_geo_cache))]
+    _geo_cache[ip] = (now + GEO_CACHE_TTL_SEC, value)
+
+async def lookup_geo(ip: str) -> tuple:
+    """IP から (国, 地域, 市区町村) を取得。失敗・未設定のときは空文字のタプルを返す（例外は外に出さない）"""
+    empty = ("", "", "")
+    if not IPGEO_API_KEY or not is_geo_lookup_target(ip):
+        return empty
+
+    cached = _geo_cache.get(ip)
+    if cached and cached[0] > time.time():
+        return cached[1]
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=IPGEO_TIMEOUT_SEC)
+        params = {"apiKey": IPGEO_API_KEY, "ip": ip, "fields": IPGEO_FIELDS}
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(IPGEO_URL, params=params) as resp:
+                if resp.status == 429:
+                    logger.warning("[IP Logging] geo API rate limit reached (HTTP 429)")
+                    return empty
+                if resp.status != 200:
+                    logger.error(f"[IP Logging] geo API error: HTTP {resp.status}")
+                    return empty
+                data = await resp.json()
+    except Exception as e:
+        # URL（APIキーを含む）や IP は出さず、例外の種類だけを残す
+        logger.error(f"[IP Logging] geo API request failed: {type(e).__name__}")
+        return empty
+
+    location = data.get("location") if isinstance(data, dict) else None
+    if not isinstance(location, dict):
+        location = {}
+    result = (
+        str(location.get("country_name") or ""),
+        str(location.get("state_prov") or ""),
+        str(location.get("city") or ""),
+    )
+    _geo_cache_put(ip, result)
+    return result
+
 async def log_access(request: Request, endpoint: str):
     """ユーザーのアクセスを logs テーブルに記録（バックグラウンド）"""
     try:
-        logger.info(f"[IP Logging] Starting for endpoint: {endpoint}")
         # ユーザーの真の IP を取得（X-Forwarded-For ヘッダーを優先）
         client_ip = request.headers.get("X-Forwarded-For", "")
         if client_ip:
             client_ip = client_ip.split(",")[0].strip()
         else:
             client_ip = request.client.host if request.client else "unknown"
-        logger.info(f"[IP Logging] Client IP: {client_ip}")
+
+        # 位置情報は生の IP で調べ、保存する IP は伏せた形にする
+        country, region, city = await lookup_geo(client_ip)
+        masked_ip = mask_ip(client_ip)
 
         # 日本時刻（JST）を取得
         jst = timezone(timedelta(hours=9))
         timestamp = datetime.now(jst)
 
-        logger.info(f"[IP Logging] Fetching geolocation from ip-api.com")
-        country = region = city = ''
-
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f'http://ip-api.com/json/{client_ip}', timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                    logger.info(f"[IP Logging] ip-api.com response: {resp.status}")
-                    if resp.status == 200:
-                        geo_data = await resp.json()
-                        country = geo_data.get('country', '')
-                        region = geo_data.get('regionName', '')
-                        city = geo_data.get('city', '')
-                        logger.info(f"[IP Logging] Geo data: {country}, {region}, {city}")
-                    else:
-                        logger.error(f"[IP Logging] ip-api.com error: HTTP {resp.status}")
-        except Exception as e:
-            logger.error(f"[IP Logging] aiohttp error: {str(e)}")
-
-        logger.info(f"[IP Logging] Inserting to Supabase")
+        logger.info(f"[IP Logging] endpoint={endpoint} ip={masked_ip}")
         supabase.table("logs").insert({
-            "ip_address": client_ip,
+            "ip_address": masked_ip,
             "endpoint": endpoint,
             "country": country,
             "region": region,
             "city": city,
             "timestamp": timestamp.isoformat()
         }).execute()
-        logger.info(f"[IP Logging] Success!")
     except Exception as e:
-        logger.error(f"[IP Logging] FATAL: {str(e)}")
+        logger.error(f"[IP Logging] FATAL: {type(e).__name__}")
 
 # プロキシエンドポイント（API キー隠蔽）
 @app.post("/api/proxy")
@@ -523,9 +589,6 @@ async def proxy(request: Request):
         body = await request.json()
         endpoint = body.get("endpoint")
         params = body.get("params", {})
-
-        # バックグラウンドで IP ロギングを実行
-        asyncio.create_task(log_access(request, endpoint))
 
         if endpoint == "/quizzes":
             category = params.get("category")
@@ -618,51 +681,6 @@ async def proxy(request: Request):
     finally:
         if endpoint:
             asyncio.create_task(log_access(request, endpoint))
-
-async def log_access(request: Request, endpoint: str):
-    """ユーザーのアクセスを logs テーブルに記録（バックグラウンド）"""
-    try:
-        logger.info(f"[IP Logging] Starting for endpoint: {endpoint}")
-        client_ip = request.headers.get("X-Forwarded-For", "")
-        if client_ip:
-            client_ip = client_ip.split(",")[0].strip()
-        else:
-            client_ip = request.client.host if request.client else "unknown"
-        logger.info(f"[IP Logging] Client IP: {client_ip}")
-
-        jst = timezone(timedelta(hours=9))
-        timestamp = datetime.now(jst)
-
-        logger.info(f"[IP Logging] Fetching geolocation from ip-api.com")
-        country = region = city = ''
-
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f'http://ip-api.com/json/{client_ip}', timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                    logger.info(f"[IP Logging] ip-api.com response: {resp.status}")
-                    if resp.status == 200:
-                        geo_data = await resp.json()
-                        country = geo_data.get('country', '')
-                        region = geo_data.get('regionName', '')
-                        city = geo_data.get('city', '')
-                        logger.info(f"[IP Logging] Geo data: {country}, {region}, {city}")
-                    else:
-                        logger.error(f"[IP Logging] ip-api.com error: HTTP {resp.status}")
-        except Exception as e:
-            logger.error(f"[IP Logging] aiohttp error: {str(e)}")
-
-        logger.info(f"[IP Logging] Inserting to Supabase")
-        supabase.table("logs").insert({
-            "ip_address": client_ip,
-            "endpoint": endpoint,
-            "country": country,
-            "region": region,
-            "city": city,
-            "timestamp": timestamp.isoformat()
-        }).execute()
-        logger.info(f"[IP Logging] Success!")
-    except Exception as e:
-        logger.error(f"[IP Logging] FATAL: {str(e)}")
 
 if __name__ == "__main__":
     import uvicorn
