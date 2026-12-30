@@ -710,3 +710,46 @@ rt {
   width: auto !important;
   max-height: 65px;
 }
+
+/* 楽天の横長カード（.affiliate-row）：左に64pxの写真、右に商品名。暗い背景のまま白文字 */
+.affiliate-banner .affiliate-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  height: 80px;
+  overflow: hidden;
+}
+
+.affiliate-banner .affiliate-row > a:has(img) {
+  display: block;
+  flex: 0 0 64px;
+  width: 64px;
+  height: 64px;
+}
+
+.affiliate-banner .affiliate-row > a:has(img) img {
+  width: 64px !important;
+  height: 64px !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  display: block;
+  border: none;
+}
+
+.affiliate-banner .affiliate-row > a:not(:has(img)) {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #FFFFFF;
+}
