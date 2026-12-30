@@ -1,11 +1,11 @@
 name: Supabase Keep-Alive
 
-# Supabase 無料プランは7日間アクセスがないと一時停止するため、
-# 3日に1回バックエンドの DB 接続付きヘルスチェックを叩いて停止を防ぐ。
+# Supabase は「毎日数回のデータベースへのアクセス」がないと自動一時停止の対象になるため、
+# 2時間ごとにバックエンドの DB 接続付きヘルスチェック（/health/db）を叩いて DB にアクセスを残す。
 on:
   schedule:
-    # 毎月1・4・7…日の 03:00 UTC（日本時間 12:00）
-    - cron: "0 3 */3 * *"
+    # 2時間ごと（毎日 0, 2, 4 … 22 時 UTC の17分）
+    - cron: "17 */2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -25,9 +25,15 @@ jobs:
             echo "HEALTH_CHECK_URL secret is not set" >&2
             exit 1
           fi
-          # 失敗時はジョブを失敗させる（--fail）。Railway の起動待ちを考慮してリトライする
-          curl --fail --silent --show-error \
+          # 失敗時はジョブを失敗させる（--fail）。Railway の起動待ちを考慮してリトライする。
+          # 応答本文は変数に受け取り、DB に接続できたこと（"db":"ok"）を確認する。
+          # URL や応答本文はログに出さない。
+          body=$(curl --fail --silent --show-error \
             --max-time 60 \
             --retry 3 --retry-delay 10 \
-            -o /dev/null -w "HTTP %{http_code}\n" \
-            "$HEALTH_CHECK_URL"
+            "$HEALTH_CHECK_URL") || exit 1
+          if ! printf '%s' "$body" | grep -Eq '"db"[[:space:]]*:[[:space:]]*"ok"'; then
+            echo "DB check failed: response does not report db ok" >&2
+            exit 1
+          fi
+          echo "DB check OK"
